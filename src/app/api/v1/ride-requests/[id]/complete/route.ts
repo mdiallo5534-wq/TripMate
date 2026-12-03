@@ -1,11 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pool } from "@/lib/db";
+import { getAuthenticatedDriver, getPhoneLookupVariants } from "@/lib/auth";
 
 // POST /api/v1/ride-requests/[id]/complete - Mark an accepted ride as completed and delete immediately
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const driver = await getAuthenticatedDriver(req);
+  if (!driver) {
+    return NextResponse.json(
+      { detail: "Driver authentication required to complete rides." },
+      { status: 401 }
+    );
+  }
+
   const client = await pool.connect();
   try {
     const { id } = await params;
@@ -20,6 +29,15 @@ export async function POST(
     }
 
     const ride = check.rows[0];
+
+    const allowedPhones = getPhoneLookupVariants(driver.phone);
+    const rideDriverDigits = (ride.clean_driver_phone || ride.driver_contact || "").replace(/\D/g, "");
+    if (!rideDriverDigits || !allowedPhones.includes(rideDriverDigits)) {
+      return NextResponse.json(
+        { detail: "You can only mark rides assigned to your driver account as completed." },
+        { status: 403 }
+      );
+    }
 
     if (ride.status !== "taken" && ride.status !== "in_progress") {
       return NextResponse.json(

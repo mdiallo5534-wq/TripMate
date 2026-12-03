@@ -2,12 +2,21 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { fetchApi, RideRequest } from "@/lib/api";
 import {
   MapPin, Calendar, Clock, Users, ArrowRight, ShieldCheck,
   CheckCircle2, AlertCircle, RefreshCw, Car, Phone, User, X,
-  MessageSquare, DollarSign, Bell, ExternalLink, Zap, MessageCircle, ArrowLeft
+  MessageSquare, DollarSign, Bell, ExternalLink, Zap, MessageCircle, ArrowLeft, LogOut
 } from "lucide-react";
+
+interface AuthenticatedDriverProfile {
+  id: string;
+  phone: string;
+  clean_phone: string;
+  full_name: string;
+  vehicle_details: string;
+}
 
 interface DriverRidesResponse {
   driver_phone: string;
@@ -161,6 +170,9 @@ function ContactChoiceModal({ ride, driverName, vehicleDetails, onDismiss }: Con
 // ─── Main Page ─────────────────────────────────────────────────────────────
 
 export default function DriverRideBoardPage() {
+  const router = useRouter();
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authenticatedDriver, setAuthenticatedDriver] = useState<AuthenticatedDriverProfile | null>(null);
   const [tab, setTab] = useState<"available" | "my_rides">("available");
 
   // Open Rides Feed
@@ -169,7 +181,6 @@ export default function DriverRideBoardPage() {
   const [selectedRide, setSelectedRide] = useState<RideRequest | null>(null);
 
   // Driver Identity & Assigned Rides
-  const [driverContactFilter, setDriverContactFilter] = useState("");
   const [acceptedRides, setAcceptedRides] = useState<RideRequest[]>([]);
   const [myBids, setMyBids] = useState<RideRequest[]>([]);
   const [loadingDriverRides, setLoadingDriverRides] = useState(false);
@@ -200,26 +211,22 @@ export default function DriverRideBoardPage() {
       const data = await fetchApi<RideRequest[]>("/ride-requests/open");
       setOpenRides(data);
     } catch (err: any) {
+      if (err.message?.includes("authentication") || err.message?.includes("401")) {
+        router.replace("/driver/login");
+        return;
+      }
       setError(err.message || "Failed to load open rides");
     } finally {
       setLoading(false);
     }
   };
 
-  const loadDriverRides = async (explicitPhone?: string) => {
-    const phoneToQuery = explicitPhone || driverContactFilter;
+  const loadDriverRides = async () => {
     setLoadingDriverRides(true);
     try {
-      const url = phoneToQuery
-        ? `/ride-requests/driver?phone=${encodeURIComponent(phoneToQuery.trim())}`
-        : "/ride-requests/driver";
-      const data = await fetchApi<DriverRidesResponse>(url);
+      const data = await fetchApi<DriverRidesResponse>("/ride-requests/driver");
       setAcceptedRides(data.accepted_rides || []);
       setMyBids(data.my_offers || []);
-      if (data.driver_phone && !driverContactFilter) {
-        setDriverContactFilter(data.driver_phone);
-        if (!driverContact) setDriverContact(data.driver_phone);
-      }
     } catch (err) {
       // Ignore background fetch errors
     } finally {
@@ -227,23 +234,46 @@ export default function DriverRideBoardPage() {
     }
   };
 
-  // Load saved driver info on mount
-  useEffect(() => {
+  const handleLogout = async () => {
     try {
-      const saved = localStorage.getItem("tripmate_driver_saved_details");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.name && !driverName) setDriverName(parsed.name);
-        if (parsed.contact && !driverContact) {
-          setDriverContact(parsed.contact);
-          setDriverContactFilter(parsed.contact);
-        }
-        if (parsed.vehicle && !vehicleDetails) setVehicleDetails(parsed.vehicle);
-      }
+      await fetchApi("/driver/auth/logout", { method: "POST" });
     } catch {}
-  }, []);
+    router.replace("/driver/login");
+  };
+
+  // Verify driver authentication first; redirect to /driver/login if unauthenticated
+  useEffect(() => {
+    let active = true;
+    fetch("/api/v1/driver/auth/me", { credentials: "same-origin" })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error("Unauthorized");
+        }
+        return res.json();
+      })
+      .then((data) => {
+        if (!active) return;
+        const drv: AuthenticatedDriverProfile = data.driver;
+        setAuthenticatedDriver(drv);
+        setDriverName(drv.full_name);
+        setDriverContact(drv.phone);
+        setVehicleDetails(drv.vehicle_details);
+        setAuthLoading(false);
+      })
+      .catch(() => {
+        if (active) {
+          router.replace("/driver/login");
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   useEffect(() => {
+    if (!authenticatedDriver) return;
+
     loadOpenRides();
     loadDriverRides();
 
@@ -281,7 +311,7 @@ export default function DriverRideBoardPage() {
       if (sse) sse.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);
     };
-  }, [driverContactFilter]);
+  }, [authenticatedDriver]);
 
   const handleOpenModal = (ride: RideRequest, mode: "accept" | "negotiate") => {
     setSelectedRide(ride);
@@ -298,18 +328,6 @@ export default function DriverRideBoardPage() {
     setError(null);
 
     try {
-      // Save driver info for future sessions
-      try {
-        localStorage.setItem(
-          "tripmate_driver_saved_details",
-          JSON.stringify({
-            name: driverName.trim(),
-            contact: driverContact.trim(),
-            vehicle: vehicleDetails.trim()
-          })
-        );
-      } catch {}
-
       if (modalMode === "accept") {
         const acceptedRide = await fetchApi<RideRequest>(`/ride-requests/${selectedRide.id}/accept`, {
           method: "POST",
@@ -346,9 +364,8 @@ export default function DriverRideBoardPage() {
         setNegotiateMessage("");
       }
 
-      setDriverContactFilter(driverContact.trim());
       loadOpenRides();
-      loadDriverRides(driverContact.trim());
+      loadDriverRides();
     } catch (err: any) {
       setError(err.message || "Failed to submit request.");
       loadOpenRides();
@@ -378,6 +395,19 @@ export default function DriverRideBoardPage() {
       setCompletingId(null);
     }
   };
+
+  if (authLoading || !authenticatedDriver) {
+    return (
+      <div className="container" style={{ padding: "4rem 1.25rem", textAlign: "center" }}>
+        <div className="card" style={{ maxWidth: "420px", margin: "0 auto", padding: "2.5rem" }}>
+          <Car size={32} color="var(--color-primary)" style={{ margin: "0 auto 0.75rem auto" }} />
+          <p style={{ color: "var(--color-secondary-text)", fontSize: "0.95rem" }}>
+            Verifying driver account...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="container" style={{ padding: "2.5rem 1.25rem" }}>
@@ -421,9 +451,31 @@ export default function DriverRideBoardPage() {
           </p>
         </div>
 
-        <button onClick={() => { loadOpenRides(); loadDriverRides(); }} className="btn btn-outline" style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-          <RefreshCw size={15} /> Refresh Feed
-        </button>
+        <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.45rem",
+              backgroundColor: "var(--color-bg)",
+              border: "1px solid var(--color-border)",
+              borderRadius: "var(--radius-md)",
+              padding: "0.45rem 0.75rem",
+              fontSize: "0.82rem",
+            }}
+          >
+            <ShieldCheck size={15} color="var(--color-success)" />
+            <span>
+              <strong>{authenticatedDriver.full_name}</strong> ({authenticatedDriver.phone})
+            </span>
+          </div>
+          <button onClick={() => { loadOpenRides(); loadDriverRides(); }} className="btn btn-outline" style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+            <RefreshCw size={15} /> Refresh Feed
+          </button>
+          <button onClick={handleLogout} className="btn btn-outline" style={{ display: "flex", alignItems: "center", gap: "0.4rem", color: "var(--color-error)", borderColor: "var(--alert-error-border)" }}>
+            <LogOut size={15} /> Sign Out
+          </button>
+        </div>
       </div>
 
       {/* Accepted Rides Live Alert Banner */}
@@ -713,27 +765,17 @@ export default function DriverRideBoardPage() {
       {/* TAB 2: MY RIDES */}
       {tab === "my_rides" && (
         <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
-          {/* Driver Phone Filter */}
-          <div className="card" style={{ padding: "1.25rem", backgroundColor: "var(--color-bg)", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "1rem" }}>
+          {/* Verified Driver Summary Bar */}
+          <div className="card" style={{ padding: "1.1rem 1.25rem", backgroundColor: "var(--color-bg)", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.75rem" }}>
             <div>
-              <strong style={{ fontSize: "0.95rem" }}>Driver Identification (Phone Number):</strong>
+              <strong style={{ fontSize: "0.95rem" }}>Driver Account: {authenticatedDriver.full_name}</strong>
               <div style={{ fontSize: "0.82rem", color: "var(--color-secondary-text)", marginTop: "2px" }}>
-                Filter your accepted rides and active negotiations by phone number.
+                Phone: <strong>{authenticatedDriver.phone}</strong> &bull; Vehicle: <strong>{authenticatedDriver.vehicle_details}</strong>
               </div>
             </div>
-            <div style={{ display: "flex", gap: "0.5rem" }}>
-              <input
-                type="tel"
-                placeholder="e.g. 012-3334444"
-                className="input-field"
-                value={driverContactFilter}
-                onChange={(e) => setDriverContactFilter(e.target.value)}
-                style={{ width: "200px" }}
-              />
-              <button onClick={() => loadDriverRides(driverContactFilter)} className="btn btn-primary" style={{ fontSize: "0.85rem" }}>
-                Filter
-              </button>
-            </div>
+            <button onClick={() => loadDriverRides()} className="btn btn-outline" style={{ fontSize: "0.85rem" }}>
+              <RefreshCw size={14} /> Refresh My Rides
+            </button>
           </div>
 
           {/* Section A: Active Negotiations — shown first */}
@@ -1052,46 +1094,15 @@ export default function DriverRideBoardPage() {
                 </div>
               )}
 
-              <div>
-                <label style={{ display: "block", fontSize: "0.88rem", fontWeight: 700, marginBottom: "0.3rem" }}>
-                  <User size={14} style={{ display: "inline", verticalAlign: "middle" }} /> Driver Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Ahmad Razali"
-                  className="input-field"
-                  value={driverName}
-                  onChange={(e) => setDriverName(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontSize: "0.88rem", fontWeight: 700, marginBottom: "0.3rem" }}>
-                  <Phone size={14} style={{ display: "inline", verticalAlign: "middle" }} /> Driver Phone / WhatsApp
-                </label>
-                <input
-                  type="tel"
-                  required
-                  placeholder="e.g. 012-3456789"
-                  className="input-field"
-                  value={driverContact}
-                  onChange={(e) => setDriverContact(e.target.value)}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontSize: "0.88rem", fontWeight: 700, marginBottom: "0.3rem" }}>
-                  <Car size={14} style={{ display: "inline", verticalAlign: "middle" }} /> Vehicle Model, Color &amp; Plate
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Silver Perodua Myvi - VBG 8821"
-                  className="input-field"
-                  value={vehicleDetails}
-                  onChange={(e) => setVehicleDetails(e.target.value)}
-                />
+              <div style={{ backgroundColor: "var(--color-bg)", border: "1px solid var(--color-border)", padding: "0.9rem 1rem", borderRadius: "var(--radius-md)", fontSize: "0.86rem" }}>
+                <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "var(--color-secondary-text)", textTransform: "uppercase", marginBottom: "0.4rem" }}>
+                  Verified Driver Account
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+                  <div><User size={13} style={{ display: "inline", verticalAlign: "middle", marginRight: "5px" }} /><strong>{driverName}</strong></div>
+                  <div><Phone size={13} style={{ display: "inline", verticalAlign: "middle", marginRight: "5px" }} /><strong>{driverContact}</strong></div>
+                  <div><Car size={13} style={{ display: "inline", verticalAlign: "middle", marginRight: "5px" }} /><strong>{vehicleDetails}</strong></div>
+                </div>
               </div>
 
               {error && (

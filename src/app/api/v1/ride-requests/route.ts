@@ -1,11 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pool } from "@/lib/db";
 import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
+import { getAuthenticatedDriver } from "@/lib/auth";
 import crypto from "crypto";
 
-// GET /api/v1/ride-requests - List all rides (with optional status & city filter)
+// GET /api/v1/ride-requests - List all rides (requires authenticated driver)
 export async function GET(req: NextRequest) {
   try {
+    const driver = await getAuthenticatedDriver(req);
+    if (!driver) {
+      return NextResponse.json(
+        { detail: "Driver authentication required." },
+        { status: 401 }
+      );
+    }
+
     const { searchParams } = new URL(req.url);
     const city = searchParams.get("city") || "Kuala Lumpur";
     const status = searchParams.get("status");

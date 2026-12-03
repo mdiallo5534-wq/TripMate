@@ -29,7 +29,7 @@ global._sseBroadcaster = broadcaster;
 
 const encoder = new TextEncoder();
 
-function broadcastToAll(event: string, data: any) {
+function broadcastToAll(event: string, data: unknown) {
   const payload = encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   for (const controller of broadcaster.subscribers) {
     try {
@@ -45,8 +45,12 @@ async function initPgListener() {
   if (broadcaster.client || broadcaster.isConnecting) return;
   broadcaster.isConnecting = true;
 
-  const directDbUrl =
+  const baseUrl =
+    process.env.DIRECT_DATABASE_URL ||
+    process.env.DATABASE_URL ||
     "postgresql://postgres.nbftvqatmlmmwqtybcxy:Mamoudou3105@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres";
+  // LISTEN requires session mode (port 5432) rather than transaction pooler (port 6543)
+  const directDbUrl = baseUrl.replace(":6543/", ":5432/");
 
   try {
     const client = new Client({
@@ -70,9 +74,20 @@ async function initPgListener() {
       if (msg.channel === "tripmate_realtime" && msg.payload) {
         try {
           const parsed = JSON.parse(msg.payload);
-          broadcastToAll("db_change", parsed);
+          // Only broadcast minimal identifiers (avoid leaking phone numbers or addresses on public SSE)
+          const sanitized = {
+            table: parsed.table,
+            action: parsed.action,
+            data: parsed.data
+              ? {
+                  id: parsed.data.id,
+                  ride_id: parsed.data.ride_id,
+                }
+              : undefined,
+          };
+          broadcastToAll("db_change", sanitized);
         } catch {
-          broadcastToAll("db_change", { raw: msg.payload });
+          broadcastToAll("db_change", { raw: "update" });
         }
       }
     });
@@ -89,8 +104,9 @@ async function initPgListener() {
         broadcastToAll("ping", { t: Date.now() });
       }, 15000);
     }
-  } catch (err: any) {
-    console.error("[Broadcaster] Failed to connect shared Postgres listener:", err.message);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[Broadcaster] Failed to connect shared Postgres listener:", message);
     cleanupListener();
     scheduleReconnect();
   }

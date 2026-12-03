@@ -30,6 +30,7 @@ export default function RideStatusDetailPage({ params }: { params: Promise<{ id:
   const [ride, setRide] = useState<RideRequest | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [signedInDriverPhone, setSignedInDriverPhone] = useState<string | null>(null);
 
   const [cancellingRide, setCancellingRide] = useState(false);
   const [completingRide, setCompletingRide] = useState(false);
@@ -151,6 +152,14 @@ export default function RideStatusDetailPage({ params }: { params: Promise<{ id:
 
   useEffect(() => {
     loadRide();
+    fetch("/api/v1/driver/auth/me", { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.driver?.clean_phone) {
+          setSignedInDriverPhone(data.driver.clean_phone);
+        }
+      })
+      .catch(() => {});
 
     let sse: EventSource | null = null;
     let reconnectTimer: NodeJS.Timeout | null = null;
@@ -327,67 +336,83 @@ export default function RideStatusDetailPage({ params }: { params: Promise<{ id:
                 <span style={{ color: "var(--color-secondary-text)" }}>Vehicle Details:</span>
                 <div style={{ fontWeight: 700 }}>{ride.vehicle_details}</div>
               </div>
-              <div style={{ gridColumn: "span 2", display: "flex", gap: "0.75rem", marginTop: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-                {ride.status === "completed" ? (
-                  <span className="badge badge-verified" style={{ padding: "0.6rem 1.25rem", fontSize: "0.95rem" }}>
-                    <CheckCircle2 size={18} /> Ride Completed
-                  </span>
-                ) : (
-                  <button
-                    onClick={handleCompleteRide}
-                    disabled={completingRide}
-                    className="btn btn-outline"
-                    style={{
-                      backgroundColor: "#059669",
-                      borderColor: "#059669",
-                      color: "white",
-                      fontWeight: 700,
-                      fontSize: "0.92rem",
-                      padding: "0.6rem 1.25rem",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "0.4rem"
-                    }}
-                  >
-                    <CheckCircle2 size={16} />
-                    {completingRide ? "Completing Trip..." : "(Driver) Mark Ride as Completed"}
-                  </button>
-                )}
+              {(() => {
+                const rideDriverDigits = (ride.driver_contact || "").replace(/\D/g, "");
+                const normalizedRideDriver =
+                  rideDriverDigits.startsWith("60") && rideDriverDigits.length >= 11
+                    ? "0" + rideDriverDigits.slice(2)
+                    : rideDriverDigits;
+                const isAssignedDriver =
+                  Boolean(signedInDriverPhone) &&
+                  Boolean(normalizedRideDriver) &&
+                  signedInDriverPhone === normalizedRideDriver;
 
-                {/* Driver: Chat with Rider */}
-                <a
-                  href={`https://wa.me/${toE164(ride.rider_contact || "")}?text=${encodeURIComponent(`Hi ${ride.rider_name}! I'm ${ride.driver_name}, your driver. I'm on my way to pick you up at ${ride.pickup_location} for RM ${Number(ride.fare_amount).toFixed(2)} (${ride.payment_method_preference})!`)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-outline"
-                  style={{
-                    fontWeight: 700,
-                    fontSize: "0.92rem",
-                    padding: "0.6rem 1.25rem",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "0.4rem"
-                  }}
-                >
-                  <Phone size={16} /> Chat Rider (WhatsApp)
-                </a>
-                <a
-                  href={formatTelegramUrl(ride.rider_contact || "")}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-outline"
-                  style={{
-                    fontWeight: 700,
-                    fontSize: "0.92rem",
-                    padding: "0.6rem 1.25rem",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "0.4rem"
-                  }}
-                >
-                  <MessageCircle size={16} /> Chat Rider (Telegram)
-                </a>
-              </div>
+                if (!isAssignedDriver) return null;
+
+                return (
+                  <div style={{ gridColumn: "span 2", display: "flex", gap: "0.75rem", marginTop: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                    {ride.status === "completed" ? (
+                      <span className="badge badge-verified" style={{ padding: "0.6rem 1.25rem", fontSize: "0.95rem" }}>
+                        <CheckCircle2 size={18} /> Ride Completed
+                      </span>
+                    ) : (
+                      <button
+                        onClick={handleCompleteRide}
+                        disabled={completingRide}
+                        className="btn btn-outline"
+                        style={{
+                          backgroundColor: "#059669",
+                          borderColor: "#059669",
+                          color: "white",
+                          fontWeight: 700,
+                          fontSize: "0.92rem",
+                          padding: "0.6rem 1.25rem",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "0.4rem"
+                        }}
+                      >
+                        <CheckCircle2 size={16} />
+                        {completingRide ? "Completing Trip..." : "(Driver) Mark Ride as Completed"}
+                      </button>
+                    )}
+
+                    {/* Driver: Chat with Rider */}
+                    <a
+                      href={`https://wa.me/${toE164(ride.rider_contact || "")}?text=${encodeURIComponent(`Hi ${ride.rider_name}! I'm ${ride.driver_name}, your driver. I'm on my way to pick you up at ${ride.pickup_location} for RM ${Number(ride.fare_amount).toFixed(2)} (${ride.payment_method_preference})!`)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-outline"
+                      style={{
+                        fontWeight: 700,
+                        fontSize: "0.92rem",
+                        padding: "0.6rem 1.25rem",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "0.4rem"
+                      }}
+                    >
+                      <Phone size={16} /> Chat Rider (WhatsApp)
+                    </a>
+                    <a
+                      href={formatTelegramUrl(ride.rider_contact || "")}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-outline"
+                      style={{
+                        fontWeight: 700,
+                        fontSize: "0.92rem",
+                        padding: "0.6rem 1.25rem",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "0.4rem"
+                      }}
+                    >
+                      <MessageCircle size={16} /> Chat Rider (Telegram)
+                    </a>
+                  </div>
+                );
+              })()}
               <div style={{ gridColumn: "span 2", backgroundColor: "white", padding: "0.75rem 1rem", borderRadius: "var(--radius-sm)", border: "1px solid #BBF7D0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                 <span style={{ color: "#15803D", fontWeight: 700, fontSize: "0.82rem" }}>Payment Settlement:</span>
                 <span style={{ fontWeight: 700, fontSize: "0.85rem", color: "var(--color-dark-navy)" }}>Direct to Driver via {ride.payment_method_preference} upon pickup/dropoff</span>

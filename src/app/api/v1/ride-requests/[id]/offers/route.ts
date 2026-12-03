@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pool } from "@/lib/db";
 import { checkRateLimit, getClientIp } from "@/lib/rateLimit";
+import { getAuthenticatedDriver } from "@/lib/auth";
 import crypto from "crypto";
 
 // POST /api/v1/ride-requests/[id]/offers - Driver or Rider submits a counter-offer
@@ -35,13 +36,24 @@ export async function POST(
     const offeredBy = body.offered_by === "rider" ? "rider" : "driver";
     const parentOfferId = body.parent_offer_id || null;
 
+    let driverName = body.driver_name?.trim();
+    let driverContact = body.driver_contact?.trim();
+    let cleanDriverPhone: string | null = null;
+    let vehicleDetails = body.vehicle_details?.trim();
+    let paymentDetails = body.payment_details?.trim() || null;
+
     if (offeredBy === "driver") {
-      if (!body.driver_name?.trim() || !body.driver_contact?.trim()) {
-        return NextResponse.json({ detail: "Driver name and contact are required." }, { status: 400 });
+      const driver = await getAuthenticatedDriver(req);
+      if (!driver) {
+        return NextResponse.json(
+          { detail: "Driver authentication required to submit counter-offers." },
+          { status: 401 }
+        );
       }
-      if (!body.vehicle_details?.trim()) {
-        return NextResponse.json({ detail: "Vehicle details are required." }, { status: 400 });
-      }
+      driverName = driver.full_name;
+      driverContact = driver.phone;
+      cleanDriverPhone = driver.clean_phone;
+      vehicleDetails = driver.vehicle_details;
     }
 
     const counterFare = Number(body.counter_fare);
@@ -50,24 +62,22 @@ export async function POST(
     }
 
     // If rider is countering back to an existing driver offer
-    let driverName = body.driver_name?.trim();
-    let driverContact = body.driver_contact?.trim();
-    let vehicleDetails = body.vehicle_details?.trim();
-    let paymentDetails = body.payment_details?.trim() || null;
-
     if (offeredBy === "rider" && parentOfferId) {
       const parentRes = await pool.query(`SELECT * FROM ride_offers WHERE id = $1`, [parentOfferId]);
       if (parentRes.rows.length > 0) {
         const parent = parentRes.rows[0];
         driverName = parent.driver_name;
         driverContact = parent.driver_contact;
+        cleanDriverPhone = parent.clean_driver_phone;
         vehicleDetails = parent.vehicle_details;
         paymentDetails = parent.payment_details;
       }
     }
 
     const offerId = crypto.randomUUID();
-    const cleanDriverPhone = driverContact ? driverContact.replace(/\D/g, "") : null;
+    if (!cleanDriverPhone && driverContact) {
+      cleanDriverPhone = driverContact.replace(/\D/g, "");
+    }
 
     const insertRes = await pool.query(
       `INSERT INTO ride_offers (

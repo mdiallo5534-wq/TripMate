@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pool } from "@/lib/db";
+import { getAuthenticatedDriver } from "@/lib/auth";
 
-// GET /api/v1/ride-requests/open - Open KL rides for the driver board
+// GET /api/v1/ride-requests/open - Open KL rides for the authenticated driver board
 export async function GET(req: NextRequest) {
   try {
+    const driver = await getAuthenticatedDriver(req);
+    if (!driver) {
+      return NextResponse.json(
+        { detail: "Driver authentication required to view open rides." },
+        { status: 401 }
+      );
+    }
+
     // Auto-expire open rides scheduled in the past (> 30 mins ago)
     await pool.query(`
       UPDATE ride_requests

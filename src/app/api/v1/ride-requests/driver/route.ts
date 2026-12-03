@@ -1,24 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pool } from "@/lib/db";
+import { getAuthenticatedDriver, getPhoneLookupVariants } from "@/lib/auth";
 
-// GET /api/v1/ride-requests/driver?phone=012-XXXXXXX - Get accepted rides and active offers for a driver
+// GET /api/v1/ride-requests/driver - Get accepted rides and active offers for the signed-in driver
 export async function GET(req: NextRequest) {
   try {
-    const { searchParams } = new URL(req.url);
-    let phone = searchParams.get("phone")?.trim();
-
-    // Fallback to cookie if no query param provided
-    if (!phone) {
-      phone = req.cookies.get("tripmate_driver_phone")?.value || "";
+    const driver = await getAuthenticatedDriver(req);
+    if (!driver) {
+      return NextResponse.json(
+        { detail: "Driver authentication required." },
+        { status: 401 }
+      );
     }
 
-    if (!phone) {
-      return NextResponse.json({ accepted_rides: [], my_offers: [] });
-    }
+    const phoneVariants = getPhoneLookupVariants(driver.phone);
 
-    const cleanPhone = phone.replace(/\D/g, "");
-
-    // 1. Rides assigned to this driver (Uses idx_ride_requests_clean_driver_phone_status)
+    // 1. Rides assigned to this authenticated driver (Uses idx_ride_requests_clean_driver_phone_status)
     const acceptedQuery = `
       SELECT r.*,
         COALESCE(
@@ -41,7 +38,7 @@ export async function GET(req: NextRequest) {
         ) as offers
       FROM ride_requests r
       LEFT JOIN ride_offers o ON o.ride_id = r.id
-      WHERE (r.clean_driver_phone = $1 OR r.clean_driver_phone LIKE '%' || $1 || '%')
+      WHERE r.clean_driver_phone = ANY($1::text[])
         AND r.status IN ('taken', 'completed')
       GROUP BY r.id
       ORDER BY r.updated_at DESC
@@ -71,7 +68,7 @@ export async function GET(req: NextRequest) {
         ) as offers
       FROM ride_requests r
       INNER JOIN ride_offers o ON o.ride_id = r.id
-      WHERE (o.clean_driver_phone = $1 OR o.clean_driver_phone LIKE '%' || $1 || '%')
+      WHERE o.clean_driver_phone = ANY($1::text[])
         AND r.status = 'open'
         AND o.status = 'pending'
       GROUP BY r.id
@@ -79,12 +76,12 @@ export async function GET(req: NextRequest) {
     `;
 
     const [acceptedRes, offersRes] = await Promise.all([
-      pool.query(acceptedQuery, [cleanPhone]),
-      pool.query(offersQuery, [cleanPhone]),
+      pool.query(acceptedQuery, [phoneVariants]),
+      pool.query(offersQuery, [phoneVariants]),
     ]);
 
     return NextResponse.json({
-      driver_phone: phone,
+      driver_phone: driver.phone,
       accepted_rides: acceptedRes.rows,
       my_offers: offersRes.rows,
     });
